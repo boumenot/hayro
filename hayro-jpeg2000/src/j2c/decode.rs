@@ -461,9 +461,16 @@ fn store<'a>(
         if scale_x == 1 {
             output_row.copy_from_slice(input_row);
         } else {
-            for (x, sample) in (output.x0..output.x1).zip(output_row) {
-                let input_x = ((x + image_x_offset) / scale_x).max(input.x0) - input.x0;
-                *sample = input_row[input_x as usize];
+            // Each input sample covers a run of `scale_x` output samples, so fill
+            // whole runs instead of dividing per output sample.
+            let mut x = output.x0;
+            while x < output.x1 {
+                let q = (x + image_x_offset) / scale_x;
+                let input_x = q.max(input.x0) - input.x0;
+                let next = ((q + 1) * scale_x - image_x_offset).clamp(x + 1, output.x1);
+                output_row[(x - output.x0) as usize..(next - output.x0) as usize]
+                    .fill(input_row[input_x as usize]);
+                x = next;
             }
         }
     }
