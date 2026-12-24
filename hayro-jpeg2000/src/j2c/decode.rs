@@ -450,13 +450,29 @@ fn store<'a>(
     let image_x_offset = size_data.image_x_offset();
     let image_y_offset = size_data.image_y_offset();
 
+    let mut prev: Option<(u32, usize)> = None;
+
     for y in output.y0..output.y1 {
         cancel.check()?;
 
         let input_y = ((y + image_y_offset) / scale_y).max(input.y0) - input.y0;
+        let row_start = y as usize * image_width + output.x0 as usize;
+        let row_len = (output.x1 - output.x0) as usize;
+
+        // Vertically subsampled components repeat the same output row
+        // `scale_y` times, so copy the previous row instead of rebuilding it.
+        if let Some((prev_input_y, prev_start)) = prev
+            && prev_input_y == input_y
+        {
+            channel_data
+                .container
+                .copy_within(prev_start..prev_start + row_len, row_start);
+            continue;
+        }
+        prev = Some((input_y, row_start));
+
         let input_row = &idwt_output.coefficients[input_y as usize * input_width..][..input_width];
-        let output_row = &mut channel_data.container[y as usize * image_width..][..image_width]
-            [output.x0 as usize..output.x1 as usize];
+        let output_row = &mut channel_data.container[row_start..][..row_len];
 
         if scale_x == 1 {
             output_row.copy_from_slice(input_row);
