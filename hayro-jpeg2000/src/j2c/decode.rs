@@ -51,6 +51,24 @@ impl DecoderContext<'_> {
 
         Ok(())
     }
+
+    /// Free tile scratch buffers that are too large to be worth keeping for reuse,
+    /// so they don't add to the peak memory while the caller converts the output.
+    fn release_large_scratch_buffers(&mut self) {
+        // 4 MB of `f32`s; smaller buffers are cheap to keep and reuse.
+        const MAX_RETAINED: usize = 1 << 20;
+
+        fn release(buf: &mut Vec<f32>) {
+            if buf.capacity() > MAX_RETAINED {
+                *buf = Vec::new();
+            }
+        }
+
+        release(&mut self.storage.coefficients);
+        release(&mut self.tile_decode_context.idwt_output.coefficients);
+        release(&mut self.tile_decode_context.idwt_scratch_buffer);
+        release(&mut self.tile_decode_context.idwt_row_buffer);
+    }
 }
 
 pub(crate) fn decode<'a>(
@@ -88,6 +106,7 @@ pub(crate) fn decode<'a>(
         }
     }
 
+    ctx.release_large_scratch_buffers();
     apply_level_shift(&mut ctx.channel_data, cancel)?;
 
     Ok(())
