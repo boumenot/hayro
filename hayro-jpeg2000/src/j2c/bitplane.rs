@@ -21,18 +21,72 @@ pub(crate) fn decode(
     storage: &DecompositionStorage<'_>,
     strict: bool,
 ) -> Result<()> {
-    tile_ctx
-        .bit_plane_decode_buffers
-        .collect(code_block, storage);
+    let segments = match single_segment(code_block, storage) {
+        Some(data) => Segments::Single {
+            data,
+            coding_passes: code_block.number_of_coding_passes,
+        },
+        None => {
+            tile_ctx
+                .bit_plane_decode_buffers
+                .collect(code_block, storage);
+            Segments::Collected(&tile_ctx.bit_plane_decode_buffers)
+        }
+    };
 
     tile_ctx.bit_plane_decode_context.decode(
         code_block,
         sub_band_type,
         total_bitplanes,
         style,
-        &tile_ctx.bit_plane_decode_buffers,
+        &segments,
         strict,
     )
+}
+
+// Single-layer streams usually store a code block as one piece, which needs no copy.
+fn single_segment<'a>(code_block: &CodeBlock, storage: &DecompositionStorage<'a>) -> Option<&'a [u8]> {
+    let mut segments = storage.layers[code_block.layers.clone()]
+        .iter()
+        .filter_map(|layer| layer.segments.clone())
+        .flat_map(|range| &storage.segments[range]);
+
+    match (segments.next(), segments.next()) {
+        (Some(segment), None) if segment.idx == 0 => {
+            assert_eq!(segment.coding_pases, code_block.number_of_coding_passes);
+            Some(segment.data)
+        }
+        _ => None,
+    }
+}
+
+enum Segments<'a> {
+    Single { data: &'a [u8], coding_passes: u8 },
+    Collected(&'a BitPlaneDecodeBuffers),
+}
+
+impl Segments<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Single { .. } => 1,
+            Self::Collected(buffers) => buffers.segment_coding_passes.len() - 1,
+        }
+    }
+
+    fn get(&self, segment: usize) -> (u8, u8, &[u8]) {
+        match self {
+            Self::Single {
+                data,
+                coding_passes,
+            } => (0, *coding_passes, data),
+            Self::Collected(buffers) => (
+                buffers.segment_coding_passes[segment],
+                buffers.segment_coding_passes[segment + 1],
+                &buffers.combined_layers
+                    [buffers.segment_ranges[segment]..buffers.segment_ranges[segment + 1]],
+            ),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -53,7 +107,7 @@ impl BitPlaneDecodeContext {
         sub_band_type: SubBandType,
         total_bitplanes: u8,
         style: &CodeBlockStyle,
-        buffers: &BitPlaneDecodeBuffers,
+        segments: &Segments<'_>,
         strict: bool,
     ) -> Result<()> {
         // Lenient on files whose missing bitplanes exceed the total (issue 399).
@@ -85,11 +139,9 @@ impl BitPlaneDecodeContext {
             strict,
         };
 
-        for segment in 0..buffers.segment_coding_passes.len() - 1 {
-            let start = buffers.segment_coding_passes[segment];
-            let end = buffers.segment_coding_passes[segment + 1].min(max_coding_passes);
-            let data = &buffers.combined_layers
-                [buffers.segment_ranges[segment]..buffers.segment_ranges[segment + 1]];
+        for segment in 0..segments.len() {
+            let (start, end, data) = segments.get(segment);
+            let end = end.min(max_coding_passes);
 
             // T.800 Table D.9.
             let is_raw =
