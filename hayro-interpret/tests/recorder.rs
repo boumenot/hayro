@@ -12,6 +12,7 @@ use std::fmt::Write;
 pub(crate) struct Recorder {
     pub(crate) trace: Vec<String>,
     pub(crate) text: String,
+    pub(crate) fonts: Vec<Option<String>>,
 }
 
 impl Recorder {
@@ -52,6 +53,11 @@ impl<'a> Device<'a> for Recorder {
     }
 
     fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
+        self.fonts.push(glyph_run.font().map(|font| {
+            font.base_font()
+                .map_or_else(String::new, |name| name.as_str().to_string())
+        }));
+
         for glyph in glyph_run.glyphs() {
             match glyph.as_unicode() {
                 Some(BfString::Char(c)) => self.text.push(c),

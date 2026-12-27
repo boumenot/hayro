@@ -40,6 +40,7 @@ mod generated;
 mod glyph_name;
 mod outline;
 mod program;
+mod properties;
 mod query;
 mod simple;
 mod standard_font;
@@ -52,7 +53,8 @@ pub use hayro_cmap;
 pub use hayro_syntax;
 pub use kurbo;
 pub use outline::OutlineFontData;
-pub use query::{FallbackFontQuery, FontQuery, FontStretch};
+pub use properties::FontProperties;
+pub use query::{FallbackFontQuery, FontFlags, FontQuery, FontStretch};
 pub use standard_font::StandardFont;
 pub use type3::{Type3Font, Type3Glyph};
 
@@ -101,7 +103,7 @@ impl<'a> FontCache<'a> {
 
 /// A PDF font.
 #[derive(Clone, Debug)]
-pub struct Font<'a>(FontType<'a>);
+pub struct Font<'a>(FontType<'a>, Option<FontProperties<'a>>);
 
 impl<'a> Font<'a> {
     /// Map a character code to a glyph.
@@ -164,6 +166,11 @@ impl<'a> Font<'a> {
         }
     }
 
+    /// Return the properties of the font, or `None` for a standard font without a dictionary.
+    pub fn properties(&self) -> Option<&FontProperties<'a>> {
+        self.1.as_ref()
+    }
+
     fn new(dict: &Dict<'a>, loader: &FontLoader<'_>) -> Option<Self> {
         let font = match dict.get::<Name<'_>>(SUBTYPE)?.deref() {
             TYPE1 | MM_TYPE1 => OutlineFont::Type1(Rc::new(Type1Font::new(dict, loader)?)),
@@ -174,18 +181,23 @@ impl<'a> Font<'a> {
             TYPE0 => OutlineFont::Type0(Rc::new(Type0Font::new(dict, loader)?)),
             TYPE3 => {
                 let font = Type3Font::new(dict, loader.cmap_resolver)?;
-                return Some(Self(FontType::Type3(Rc::new(font))));
+                let properties = FontProperties::new(dict.clone());
+                return Some(Self(FontType::Type3(Rc::new(font)), Some(properties)));
             }
             _ => return None,
         };
 
-        Some(Self(FontType::Outline(font)))
+        let properties = FontProperties::new(dict.clone());
+        Some(Self(FontType::Outline(font), Some(properties)))
     }
 
     fn new_standard(standard_font: StandardFont, loader: &ProgramLoader<'_>) -> Option<Self> {
         let font = Type1Font::new_standard(standard_font, loader)?;
 
-        Some(Self(FontType::Outline(OutlineFont::Type1(Rc::new(font)))))
+        Some(Self(
+            FontType::Outline(OutlineFont::Type1(Rc::new(font))),
+            None,
+        ))
     }
 }
 
