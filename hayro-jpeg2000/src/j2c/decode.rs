@@ -184,7 +184,10 @@ pub(crate) struct TileDecodeContext {
     pub(crate) idwt_output: IDWTOutput,
     pub(crate) idwt_row_buffer: Vec<f32>,
     pub(crate) idwt_scratch_buffer: Vec<f32>,
+    // With `threads`, each worker owns its tier-1 state instead.
+    #[cfg_attr(feature = "threads", allow(dead_code))]
     pub(crate) bit_plane_decode_context: BitPlaneDecodeContext,
+    #[cfg_attr(feature = "threads", allow(dead_code))]
     pub(crate) bit_plane_decode_buffers: BitPlaneDecodeBuffers,
 }
 
@@ -274,6 +277,7 @@ fn decode_tile<'a, 'b>(
     Ok(())
 }
 
+#[cfg(not(feature = "threads"))]
 fn decode_component_tile_bit_planes<'a>(
     component_idx: usize,
     tile: &Tile<'a>,
@@ -304,20 +308,191 @@ fn decode_component_tile_bit_planes<'a>(
     Ok(())
 }
 
-fn decode_sub_band_bitplanes(
-    sub_band_idx: usize,
-    resolution: u8,
-    component_info: &ComponentInfo,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
+// Each row of code blocks in a sub-band covers its own band of rows in the coefficient buffer,
+// so the rows can be decoded concurrently without sharing mutable state.
+#[cfg(feature = "threads")]
+fn decode_component_tile_bit_planes<'a>(
+    component_idx: usize,
+    tile: &Tile<'a>,
+    _tile_ctx: &mut TileDecodeContext,
+    storage: &mut DecompositionStorage<'a>,
     header: &Header,
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    let sub_band = &storage.sub_bands[sub_band_idx];
+    let mut coefficients = core::mem::take(&mut storage.coefficients);
+    let result = decode_component_parallel(
+        component_idx,
+        tile,
+        &mut coefficients,
+        storage,
+        header,
+        cancel,
+    );
+    storage.coefficients = coefficients;
 
+    result
+}
+
+#[cfg(feature = "threads")]
+struct CodeBlockRowTask<'s> {
+    band: &'s mut [f32],
+    band_y0: u32,
+    sub_band_x0: u32,
+    stride: usize,
+    params: SubBandParams,
+    code_blocks: Range<usize>,
+}
+
+#[cfg(feature = "threads")]
+fn decode_component_parallel(
+    component_idx: usize,
+    tile: &Tile<'_>,
+    coefficients: &mut [f32],
+    storage: &DecompositionStorage<'_>,
+    header: &Header,
+    cancel: Cancel<'_>,
+) -> Result<()> {
+    use rayon::prelude::*;
+
+    let component_info = &tile.component_infos[component_idx];
+    let irreversible = component_info.wavelet_transform() == WaveletTransform::Irreversible97;
+    let code_block_style = &component_info.coding_style.parameters.code_block_style;
+    let tile_decompositions = &storage.tile_decompositions[component_idx];
+
+    let mut sub_bands = Vec::new();
+    for resolution in 0..component_info.num_resolution_levels() - header.skipped_resolution_levels {
+        for sub_band_idx in tile_decompositions.sub_band_iter(resolution, &storage.decompositions) {
+            sub_bands.push((sub_band_idx, resolution));
+        }
+    }
+    sub_bands.sort_by_key(|(idx, _)| storage.sub_bands[*idx].coefficients.start);
+
+    let mut code_blocks = Vec::new();
+    let mut tasks = Vec::new();
+    let mut rest = coefficients;
+    let mut rest_offset = 0;
+
+    for (sub_band_idx, resolution) in sub_bands {
+        let sub_band = &storage.sub_bands[sub_band_idx];
+        let params = sub_band_params(sub_band, resolution, component_info)?;
+        let range = sub_band.coefficients.clone();
+        let skip = range
+            .start
+            .checked_sub(rest_offset)
+            .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+        let (_, tail) = core::mem::take(&mut rest).split_at_mut(skip);
+        let (mut sub_band_rest, tail) = tail.split_at_mut(range.len());
+        rest = tail;
+        rest_offset = range.end;
+
+        let first = code_blocks.len();
+        // Coefficients start out zeroed, which is what an empty code block decodes to.
+        code_blocks.extend(
+            sub_band
+                .precincts
+                .clone()
+                .flat_map(|idx| storage.precincts[idx].code_blocks.clone())
+                .filter(|idx| storage.code_blocks[*idx].number_of_coding_passes != 0),
+        );
+        code_blocks[first..].sort_by_key(|idx| {
+            let rect = storage.code_blocks[*idx].rect;
+            (rect.y0, rect.x0)
+        });
+
+        let stride = sub_band.rect.width() as usize;
+        let mut rest_y0 = sub_band.rect.y0;
+        let mut start = first;
+
+        while start < code_blocks.len() {
+            let y0 = storage.code_blocks[code_blocks[start]].rect.y0;
+            let mut end = start;
+            let mut y1 = y0;
+            while end < code_blocks.len() && storage.code_blocks[code_blocks[end]].rect.y0 == y0 {
+                y1 = y1.max(storage.code_blocks[code_blocks[end]].rect.y1);
+                end += 1;
+            }
+
+            let skip_rows = y0
+                .checked_sub(rest_y0)
+                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+            let (_, tail) =
+                core::mem::take(&mut sub_band_rest).split_at_mut(skip_rows as usize * stride);
+            let (band, tail) = tail.split_at_mut((y1 - y0) as usize * stride);
+            sub_band_rest = tail;
+            rest_y0 = y1;
+
+            tasks.push(CodeBlockRowTask {
+                band,
+                band_y0: y0,
+                sub_band_x0: sub_band.rect.x0,
+                stride,
+                params,
+                code_blocks: start..end,
+            });
+
+            start = end;
+        }
+    }
+
+    let level = Level::new();
+    let code_blocks = &code_blocks;
+
+    tasks.into_par_iter().try_for_each_init(
+        || {
+            (
+                BitPlaneDecodeContext::default(),
+                BitPlaneDecodeBuffers::default(),
+            )
+        },
+        |(bit_plane_ctx, buffers), task| -> Result<()> {
+            for &idx in &code_blocks[task.code_blocks.clone()] {
+                cancel.check()?;
+
+                let code_block = &storage.code_blocks[idx];
+                bitplane::decode(
+                    code_block,
+                    task.params.sub_band_type,
+                    task.params.num_bitplanes,
+                    code_block_style,
+                    bit_plane_ctx,
+                    buffers,
+                    storage,
+                    header.strict,
+                )?;
+
+                let x_offset = (code_block.rect.x0 - task.sub_band_x0) as usize;
+                let y_offset = (code_block.rect.y0 - task.band_y0) as usize;
+                let output = &mut task.band[y_offset * task.stride + x_offset..];
+
+                dispatch!(level, simd => bit_plane_ctx.reconstruct(
+                    simd,
+                    output,
+                    task.stride,
+                    irreversible,
+                    component_info.roi_shift,
+                    task.params.dequantization_step,
+                ));
+            }
+
+            Ok(())
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct SubBandParams {
+    sub_band_type: SubBandType,
+    dequantization_step: f32,
+    num_bitplanes: u8,
+}
+
+fn sub_band_params(
+    sub_band: &SubBand,
+    resolution: u8,
+    component_info: &ComponentInfo,
+) -> Result<SubBandParams> {
     let quantised =
         component_info.quantization_info.quantization_style != QuantizationStyle::NoQuantization;
-    let irreversible = component_info.wavelet_transform() == WaveletTransform::Irreversible97;
     let dequantization_step = {
         if !quantised {
             1.0
@@ -355,6 +530,27 @@ fn decode_sub_band_bitplanes(
         num_bitplanes as u8
     };
 
+    Ok(SubBandParams {
+        sub_band_type: sub_band.sub_band_type,
+        dequantization_step,
+        num_bitplanes,
+    })
+}
+
+#[cfg(not(feature = "threads"))]
+fn decode_sub_band_bitplanes(
+    sub_band_idx: usize,
+    resolution: u8,
+    component_info: &ComponentInfo,
+    tile_ctx: &mut TileDecodeContext,
+    storage: &mut DecompositionStorage<'_>,
+    header: &Header,
+    cancel: Cancel<'_>,
+) -> Result<()> {
+    let sub_band = &storage.sub_bands[sub_band_idx];
+    let irreversible = component_info.wavelet_transform() == WaveletTransform::Irreversible97;
+    let params = sub_band_params(sub_band, resolution, component_info)?;
+
     let level = Level::new();
 
     for precinct in sub_band
@@ -376,10 +572,11 @@ fn decode_sub_band_bitplanes(
 
             bitplane::decode(
                 code_block,
-                sub_band.sub_band_type,
-                num_bitplanes,
+                params.sub_band_type,
+                params.num_bitplanes,
                 &component_info.coding_style.parameters.code_block_style,
-                tile_ctx,
+                &mut tile_ctx.bit_plane_decode_context,
+                &mut tile_ctx.bit_plane_decode_buffers,
                 storage,
                 header.strict,
             )?;
@@ -396,7 +593,7 @@ fn decode_sub_band_bitplanes(
                 sub_band_width,
                 irreversible,
                 component_info.roi_shift,
-                dequantization_step,
+                params.dequantization_step,
             ));
         }
     }

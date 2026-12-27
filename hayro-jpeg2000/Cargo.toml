@@ -16,11 +16,14 @@ fearless_simd = { workspace = true, optional = true }
 image = { workspace = true, default-features = false, optional = true }
 jxl_simd = { workspace = true, optional = true }
 moxcms = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
 
 [features]
 default = ["std", "simd", "image"]
 # Enable std library support. Disable for no_std environments.
 std = []
+# Decode code blocks in parallel on the rayon thread pool.
+threads = ["dep:rayon", "std"]
 # Enable SIMD via `fearless_simd`.
 simd = ["fearless_simd", "std"]
 # Enable SIMD via `jxl_simd`.

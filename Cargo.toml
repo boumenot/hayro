@@ -66,6 +66,7 @@ fearless_simd = "1.0.0"
 jxl_simd = { version = "0.8.0", features = ["all-simd"] }
 brotli-decompressor = { version = "6.2", default-features = false }
 memchr = { version = "2.8.0", default-features = false, features = ["alloc"] }
+rayon = { version = "1.10" }
 
 [workspace.lints]
 # This one may vary depending on the project.

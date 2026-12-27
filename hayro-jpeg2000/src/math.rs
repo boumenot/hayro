@@ -579,6 +579,7 @@ mod inner {
     pub(crate) struct ScalarSimd;
     impl Simd for ScalarSimd {}
 
+    #[derive(Copy, Clone)]
     pub(crate) struct Level;
     impl Level {
         #[inline(always)]

@@ -5,7 +5,7 @@ use core::ops::Range;
 use super::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use super::build::{CodeBlock, SubBandType};
 use super::codestream::CodeBlockStyle;
-use super::decode::{DecompositionStorage, TileDecodeContext};
+use super::decode::DecompositionStorage;
 use crate::error::{DecodingError, Result, bail};
 use crate::math::{MAX_SIMD_WIDTH, Simd, reconstruct_coefficients};
 
@@ -17,7 +17,8 @@ pub(crate) fn decode(
     sub_band_type: SubBandType,
     total_bitplanes: u8,
     style: &CodeBlockStyle,
-    tile_ctx: &mut TileDecodeContext,
+    ctx: &mut BitPlaneDecodeContext,
+    buffers: &mut BitPlaneDecodeBuffers,
     storage: &DecompositionStorage<'_>,
     strict: bool,
 ) -> Result<()> {
@@ -27,14 +28,12 @@ pub(crate) fn decode(
             coding_passes: code_block.number_of_coding_passes,
         },
         None => {
-            tile_ctx
-                .bit_plane_decode_buffers
-                .collect(code_block, storage);
-            Segments::Collected(&tile_ctx.bit_plane_decode_buffers)
+            buffers.collect(code_block, storage);
+            Segments::Collected(&*buffers)
         }
     };
 
-    tile_ctx.bit_plane_decode_context.decode(
+    ctx.decode(
         code_block,
         sub_band_type,
         total_bitplanes,
