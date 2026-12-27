@@ -101,6 +101,20 @@ fn clip_mode() {
 }
 
 #[test]
+fn font_properties_of_runs() {
+    let pdf = PdfBuilder::with_content(
+        "BT 10 50 Td (a) Tj /F1 10 Tf (b) Tj /F2 10 Tf (c) Tj ET",
+        "/Font << /F1 5 0 R /F2 6 0 R >>",
+    )
+    .object(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>")
+    .object(6, "<< /Type /Font /Subtype /Unknown /BaseFont /Courier >>");
+
+    let fonts = record(pdf.build(), InterpreterSettings::default()).fonts;
+
+    assert_eq!(fonts, [None, Some("Courier".to_string()), None]);
+}
+
+#[test]
 fn standard_font_without_font_data() {
     let settings = InterpreterSettings {
         font_resolver: Arc::new(|_| None),

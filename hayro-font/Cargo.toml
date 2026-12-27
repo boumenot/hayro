@@ -8,6 +8,8 @@ authors = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
 readme = "README.md"
+exclude = ["/tests/"]
+autotests = false
 
 [dependencies]
 bitflags = { workspace = true }
@@ -26,6 +28,10 @@ hayro-test-support = { workspace = true }
 default = ["embed-fonts"]
 # Embed a light-weight set of fonts (around 240KB) that can be used as a substitute for the 14 PDF standard fonts.
 embed-fonts = []
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

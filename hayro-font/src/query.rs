@@ -152,16 +152,26 @@ impl FontStretch {
 }
 
 bitflags! {
-    #[derive(Debug, Clone, Copy)]
-    pub(crate) struct FontFlags: u32 {
+    /// The flags of a font descriptor.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct FontFlags: u32 {
+        /// All glyphs have the same width.
         const FIXED_PITCH = 1 << 0;
+        /// The glyphs have serifs.
         const SERIF = 1 << 1;
+        /// The font contains glyphs outside the standard Latin character set.
         const SYMBOLIC = 1 << 2;
+        /// The glyphs resemble cursive handwriting.
         const SCRIPT = 1 << 3;
+        /// The font uses the standard Latin character set or a subset of it.
         const NON_SYMBOLIC = 1 << 5;
+        /// The dominant vertical strokes of the glyphs are slanted.
         const ITALIC = 1 << 6;
+        /// The font contains no lowercase letters.
         const ALL_CAP = 1 << 16;
+        /// Lowercase letters are shown as smaller uppercase letters.
         const SMALL_CAP = 1 << 17;
+        /// Bold glyphs are painted with extra pixels even at small text sizes.
         const FORCE_BOLD = 1 << 18;
     }
 }
