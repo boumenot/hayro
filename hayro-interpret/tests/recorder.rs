@@ -1,7 +1,7 @@
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::BfString;
 use hayro_interpret::hayro_syntax::object::Dict;
-use hayro_interpret::kurbo::Affine;
+use hayro_interpret::kurbo::{Affine, Point};
 use hayro_interpret::pattern::Pattern;
 use hayro_interpret::{
     ClipPath, Device, DrawMode, DrawProps, Image, ImageDrawProps, Paint, Path, TransparencyGroup,
@@ -12,6 +12,7 @@ use std::fmt::Write;
 pub(crate) struct Recorder {
     pub(crate) trace: Vec<String>,
     pub(crate) text: String,
+    pub(crate) glyphs: Vec<String>,
 }
 
 impl Recorder {
@@ -53,6 +54,12 @@ impl<'a> Device<'a> for Recorder {
 
     fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
         for glyph in glyph_run.glyphs() {
+            let (start, end) = (glyph.transform() * Point::ZERO, glyph.end());
+            self.glyphs.push(format!(
+                "{:.1},{:.1} {:.1},{:.1}",
+                start.x, start.y, end.x, end.y
+            ));
+
             match glyph.as_unicode() {
                 Some(BfString::Char(c)) => self.text.push(c),
                 Some(BfString::String(s)) => self.text.push_str(&s),

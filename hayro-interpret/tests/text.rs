@@ -101,6 +101,41 @@ fn clip_mode() {
 }
 
 #[test]
+fn glyph_ends() {
+    let pdf = with_font(
+        "2 Tc 3 Tw 50 Tz [(a ) -1000 (b)] TJ",
+        "/Subtype /Type1 /BaseFont /Courier",
+    );
+
+    assert_eq!(
+        record(pdf.build(), InterpreterSettings::default()).glyphs,
+        [
+            "10.0,50.0 13.0,50.0",
+            "14.0,50.0 17.0,50.0",
+            "24.5,50.0 27.5,50.0"
+        ]
+    );
+}
+
+#[test]
+fn vertical_glyph_ends() {
+    let pdf = with_font(
+        "1 Tc [<0001> 100 <0001>] TJ",
+        "/Subtype /Type0 /BaseFont /Vertical /Encoding /Identity-V /DescendantFonts [6 0 R]",
+    )
+    .object(
+        6,
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Vertical /CIDSystemInfo \
+         << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W2 [1 [-900 400 800]] >>",
+    );
+
+    assert_eq!(
+        record(pdf.build(), InterpreterSettings::default()).glyphs,
+        ["6.0,42.0 6.0,33.0", "6.0,33.0 6.0,24.0"]
+    );
+}
+
+#[test]
 fn standard_font_without_font_data() {
     let settings = InterpreterSettings {
         font_resolver: Arc::new(|_| None),

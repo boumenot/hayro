@@ -7,7 +7,7 @@ use crate::util::hash128;
 use crate::{CacheKey, Paint};
 use hayro_cmap::{BfString, WritingMode};
 use hayro_syntax::page::Resources;
-use kurbo::{Affine, Rect};
+use kurbo::{Affine, Point, Rect};
 use std::ops::Deref;
 
 mod type3;
@@ -48,12 +48,18 @@ impl Glyph<'_> {
 pub struct PositionedGlyph<'a> {
     pub(crate) glyph: Glyph<'a>,
     pub(crate) transform: Affine,
+    pub(crate) end: Point,
 }
 
 impl PositionedGlyph<'_> {
     /// Return the transform that places this glyph in text space.
     pub fn transform(&self) -> Affine {
         self.transform
+    }
+
+    /// Return the glyph origin moved by its scaled width, without character or word spacing.
+    pub fn end(&self) -> Point {
+        self.end
     }
 }
 

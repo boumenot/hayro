@@ -7,7 +7,7 @@ use hayro_cmap::WritingMode;
 use hayro_syntax::object;
 use hayro_syntax::object::{Array, Object};
 use hayro_syntax::page::Resources;
-use kurbo::{Affine, BezPath};
+use kurbo::{Affine, BezPath, Point};
 
 pub(crate) fn show_text_string<'a>(
     ctx: &mut Context<'a>,
@@ -138,9 +138,16 @@ fn append_text_string<'a>(
                 * Affine::scale(1.0 / UNITS_PER_EM as f64)
                 * Affine::translate(origin_displacement)
                 * Affine::scale_non_uniform(font.glyph_stretch(glyph_id, code), 1.0);
+            let end = ctx.text_state().full_transform()
+                * Affine::scale(1.0 / UNITS_PER_EM as f64)
+                * (Point::ZERO + origin_displacement + font.code_advance(code));
             let glyph = get_glyph(&font, glyph_id, code, ctx, resources);
 
-            ctx.glyph_scratch.push(PositionedGlyph { glyph, transform });
+            ctx.glyph_scratch.push(PositionedGlyph {
+                glyph,
+                transform,
+                end,
+            });
         }
 
         ctx.text_state_mut().apply_code_advance(code);
